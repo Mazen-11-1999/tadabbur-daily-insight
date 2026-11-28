@@ -2,6 +2,7 @@ import { Outlet, Link, createRootRoute, HeadContent, Scripts } from "@tanstack/r
 import { useEffect } from "react";
 import { Toaster } from "@/components/ui/sonner";
 import { AuthProvider } from "@/lib/auth-context";
+import { AppErrorBoundary } from "@/components/AppErrorBoundary";
 
 import appCss from "../styles.css?url";
 
@@ -88,7 +89,7 @@ function RootComponent() {
 
   return (
     <AuthProvider>
-      <Outlet />
+      <AppErrorBoundary><Outlet /></AppErrorBoundary>
       <Toaster richColors position="top-center" />
     </AuthProvider>
   );

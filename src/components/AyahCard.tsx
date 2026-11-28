@@ -4,7 +4,8 @@ import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth-context";
 import { toast } from "sonner";
-import type { CombinedAyah } from "@/lib/quran-api";
+import { ayahAudioSources, getReciter, stripOpeningBasmala, type CombinedAyah } from "@/lib/quran-api";
+import { recoverableAudio } from "@/lib/audio-recovery";
 
 interface Props {
   ayah: CombinedAyah;
@@ -19,27 +20,32 @@ export function AyahCard({ ayah, showFavorite = true, initialFavorite = false }:
   const [isFav, setIsFav] = useState(initialFavorite);
   const [showTafsir, setShowTafsir] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const startRef = useRef<(() => Promise<void>) | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => setIsFav(initialFavorite), [initialFavorite, ayah.globalNumber]);
 
   useEffect(() => {
-    return () => { audioRef.current?.pause(); };
-  }, []);
+    return () => { abortRef.current?.abort(); audioRef.current?.pause(); audioRef.current = null; startRef.current = null; };
+  }, [ayah.globalNumber, ayah.audioUrl]);
 
   const togglePlay = async () => {
     if (!audioRef.current) {
-      audioRef.current = new Audio(ayah.audioUrl);
-      audioRef.current.addEventListener("ended", () => setPlaying(false));
-      audioRef.current.addEventListener("playing", () => { setPlaying(true); setLoading(false); });
-      audioRef.current.addEventListener("pause", () => setPlaying(false));
+      const a = new Audio();
+      const ac = new AbortController();
+      abortRef.current = ac;
+      a.addEventListener("ended", () => setPlaying(false), { signal: ac.signal });
+      a.addEventListener("playing", () => { setPlaying(true); setLoading(false); }, { signal: ac.signal });
+      a.addEventListener("pause", () => setPlaying(false), { signal: ac.signal });
+      const sources = ayahAudioSources(getReciter("ar.alafasy"), ayah.surah.number, ayah.numberInSurah, ayah.globalNumber, ayah.audioUrl);
+      startRef.current = recoverableAudio(a, sources, ac.signal, (message) => {
+        setLoading(false); setPlaying(false); audioRef.current = null; startRef.current = null;
+        toast.error(message, { id: "ayah-audio-error" });
+      });
+      audioRef.current = a;
     }
-    if (playing) {
-      audioRef.current.pause();
-    } else {
-      setLoading(true);
-      try { await audioRef.current.play(); }
-      catch { toast.error("تعذر تشغيل التلاوة"); setLoading(false); }
-    }
+    if (playing) audioRef.current.pause();
+    else { setLoading(true); await startRef.current?.(); }
   };
 
   const toggleFav = async () => {
@@ -81,7 +87,7 @@ export function AyahCard({ ayah, showFavorite = true, initialFavorite = false }:
 
         {/* Ayah text */}
         <p className="ayah-text text-2xl sm:text-[28px] text-center text-foreground leading-[2.4] mb-8">
-          {ayah.arabic}
+          {stripOpeningBasmala(ayah.arabic, ayah.surah.number, ayah.numberInSurah)}
           <span className="inline-block mx-2 text-gold text-xl">﴿{toArabicNumeral(ayah.numberInSurah)}﴾</span>
         </p>
 

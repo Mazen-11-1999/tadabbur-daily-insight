@@ -4,6 +4,10 @@ import { AppShell } from "@/components/AppShell";
 import { Button } from "@/components/ui/button";
 import { Moon, Sun, Sunrise, Sunset, MapPin, Loader2, Play, Pause, Bell } from "lucide-react";
 import { toast } from "sonner";
+import { DataState } from "@/components/DataState";
+import { localDateKey } from "@/lib/quran-display";
+import { fetchJson } from "@/lib/reliable-fetch";
+import { z } from "zod";
 
 export const Route = createFileRoute("/prayer")({
   head: () => ({
@@ -29,10 +33,18 @@ const PRAYERS = [
   { key: "Isha", label: "العشاء", icon: Moon },
 ] as const;
 
+export const PRAYER_METHODS = [
+  { id: 4, label: "أم القرى (مكة)" }, { id: 3, label: "رابطة العالم الإسلامي" }, { id: 5, label: "الهيئة المصرية" },
+  { id: 9, label: "الكويت" }, { id: 10, label: "قطر" }, { id: 1, label: "جامعة كراتشي" }, { id: 2, label: "أمريكا الشمالية (ISNA)" },
+] as const;
+const timingSchema = z.object({ timings: z.record(z.string()), date: z.object({ hijri: z.object({ day: z.string(), year: z.string(), month: z.object({ ar: z.string() }) }) }).partial().optional() });
+type Cached = { timings: Record<string, string>; hijri: string; label: string };
+const clock = (t: string) => t.slice(0, 5);
+
 const toArabic = (s: string) => s.replace(/\d/g, (d) => "٠١٢٣٤٥٦٧٨٩"[+d]);
 
 function fmt12(t: string) {
-  const [h, m] = t.split(":").map(Number);
+  const [h, m] = clock(t).split(":").map(Number);
   const period = h < 12 ? "ص" : "م";
   const hh = h % 12 === 0 ? 12 : h % 12;
   return `${toArabic(String(hh))}:${toArabic(String(m).padStart(2, "0"))} ${period}`;
@@ -43,6 +55,10 @@ function PrayerPage() {
   const [place, setPlace] = useState("");
   const [hijri, setHijri] = useState("");
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [method, setMethod] = useState(4);
+  const [location, setLocation] = useState<{ lat: number; lon: number; label: string } | null>(null);
+  const [day, setDay] = useState("");
   const [now, setNow] = useState(() => new Date());
   const [playing, setPlaying] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -53,37 +69,43 @@ function PrayerPage() {
     return () => clearInterval(id);
   }, []);
 
-  const load = async (lat: number, lon: number, label: string) => {
-    setLoading(true);
+  const load = async (lat: number, lon: number, label: string, calcMethod: number) => {
+    const d = new Date();
+    const today = localDateKey(d);
+    const cacheKey = `prayer_times:${today}:${lat.toFixed(3)}:${lon.toFixed(3)}:${calcMethod}`;
+    setLoading(true); setError(null); setPlace(label); setDay(today);
+    localStorage.setItem("prayer_loc", JSON.stringify({ lat, lon, label }));
+    const apply = (c: Cached) => { setTimings(c.timings); setHijri(c.hijri); setPlace(c.label); };
+    let cached: Cached | null = null;
+    try { cached = JSON.parse(localStorage.getItem(cacheKey) ?? "null"); } catch { cached = null; }
+    if (cached) { apply(cached); setLoading(false); }
     try {
-      const d = new Date();
       const date = `${String(d.getDate()).padStart(2, "0")}-${String(d.getMonth() + 1).padStart(2, "0")}-${d.getFullYear()}`;
-      const res = await fetch(`https://api.aladhan.com/v1/timings/${date}?latitude=${lat}&longitude=${lon}&method=4`);
-      const j = await res.json();
-      if (!j?.data?.timings) throw new Error("bad response");
-      setTimings(j.data.timings as Record<string, string>);
-      const h = j.data.date?.hijri;
-      if (h) setHijri(`${toArabic(h.day)} ${h.month.ar} ${toArabic(h.year)}هـ`);
-      setPlace(label);
-      localStorage.setItem("prayer_loc", JSON.stringify({ lat, lon, label }));
+      const j = await fetchJson(`https://api.aladhan.com/v1/timings/${date}?latitude=${lat}&longitude=${lon}&method=${calcMethod}`, (v) => timingSchema.parse(v));
+      if (PRAYERS.some((p) => !/^\d{2}:\d{2}/.test(j.timings[p.key] ?? ""))) throw new Error("bad timings");
+      const h = j.date?.hijri;
+      const fresh = { timings: j.timings, hijri: h ? `${toArabic(h.day)} ${h.month.ar} ${toArabic(h.year)}هـ` : "", label };
+      apply(fresh);
+      try { localStorage.setItem(cacheKey, JSON.stringify(fresh)); } catch { /* storage full */ }
     } catch {
-      toast.error("تعذّر جلب مواقيت الصلاة");
+      if (!cached) setError("تعذّر جلب مواقيت الصلاة ولا توجد مواقيت محفوظة لهذا اليوم.");
+      else toast.info("تُعرض المواقيت المحفوظة لهذا اليوم لعدم توفر الاتصال", { id: "prayer-offline" });
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    const saved = localStorage.getItem("prayer_loc");
-    if (saved) {
-      try {
-        const { lat, lon, label } = JSON.parse(saved);
-        void load(lat, lon, label);
-        return;
-      } catch { /* noop */ }
-    }
-    void load(21.4225, 39.8262, "مكة المكرمة (افتراضي)");
+    const m = Number(localStorage.getItem("prayer_method"));
+    if (PRAYER_METHODS.some((x) => x.id === m)) setMethod(m);
+    let loc = { lat: 21.4225, lon: 39.8262, label: "مكة المكرمة (افتراضي)" };
+    try { const saved = JSON.parse(localStorage.getItem("prayer_loc") ?? "null"); if (typeof saved?.lat === "number" && typeof saved?.lon === "number") loc = saved; } catch { /* default */ }
+    setLocation(loc);
   }, []);
+
+  useEffect(() => { if (location) void load(location.lat, location.lon, location.label, method); }, [location, method]);
+  // Reload automatically when the local day changes while the page stays open.
+  useEffect(() => { if (location && day && localDateKey(now) !== day) void load(location.lat, location.lon, location.label, method); }, [now]);
 
   const useMyLocation = () => {
     if (typeof navigator === "undefined" || !navigator.geolocation) {
@@ -92,7 +114,7 @@ function PrayerPage() {
     }
     toast.info("جارٍ تحديد موقعك...");
     navigator.geolocation.getCurrentPosition(
-      (pos) => void load(pos.coords.latitude, pos.coords.longitude, "موقعي الحالي"),
+      (pos) => setLocation({ lat: pos.coords.latitude, lon: pos.coords.longitude, label: "موقعي الحالي" }),
       () => toast.error("تعذّر الوصول إلى موقعك، فعّل إذن الموقع"),
       { timeout: 10000 },
     );
@@ -107,7 +129,7 @@ function PrayerPage() {
     for (const p of PRAYERS) {
       const t = timings[p.key];
       if (!t) continue;
-      const [h, m] = t.split(":").map(Number);
+      const [h, m] = clock(t).split(":").map(Number);
       const pm = h * 60 + m;
       if (pm > mins) { nextKey = p.key; nextLabel = p.label; 
         const diff = (pm - mins) * 60;
@@ -125,26 +147,36 @@ function PrayerPage() {
     if (Notification.permission !== "granted") return;
     const hm = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
     for (const p of PRAYERS) {
-      if (timings[p.key] === hm && notifiedRef.current !== `${p.key}-${hm}`) {
-        notifiedRef.current = `${p.key}-${hm}`;
-        new Notification("حان الآن وقت " + p.label, { body: place, icon: "/icons/icon-192.png" });
-        void playAdhan();
+      if (clock(timings[p.key] ?? "") === hm && notifiedRef.current !== `${day}-${p.key}`) {
+        notifiedRef.current = `${day}-${p.key}`;
+        new Notification("حان الآن وقت " + p.label, { body: place, icon: "/icon-192.png" });
+        void startAdhan();
       }
     }
   }, [now, timings]);
 
-  const playAdhan = async () => {
+  const adhanAudio = () => {
     if (!audioRef.current) {
       audioRef.current = new Audio(ADHAN_URL);
       audioRef.current.addEventListener("ended", () => setPlaying(false));
-      audioRef.current.addEventListener("error", () => { setPlaying(false); toast.error("تعذّر تشغيل الأذان"); });
+      audioRef.current.addEventListener("pause", () => setPlaying(false));
+      audioRef.current.addEventListener("error", () => { setPlaying(false); toast.error("تعذّر تحميل صوت الأذان", { id: "adhan-error" }); });
     }
-    try {
-      if (playing) { audioRef.current.pause(); setPlaying(false); }
-      else { await audioRef.current.play(); setPlaying(true); }
-    } catch {
-      toast.error("تعذّر تشغيل الأذان");
+    return audioRef.current;
+  };
+  /** Automatic playback: starts from the beginning and explains browser autoplay blocking. */
+  const startAdhan = async () => {
+    const audio = adhanAudio();
+    audio.currentTime = 0;
+    try { await audio.play(); setPlaying(true); }
+    catch (e) {
+      setPlaying(false);
+      toast.error(e instanceof DOMException && e.name === "NotAllowedError" ? "حان وقت الصلاة، لكن المتصفح منع تشغيل الأذان تلقائياً. اضغط «استمع للأذان»." : "تعذّر تشغيل الأذان", { id: "adhan-error" });
     }
+  };
+  const toggleAdhan = () => {
+    const audio = adhanAudio();
+    if (playing) { audio.pause(); setPlaying(false); } else void startAdhan();
   };
 
   const enableAlerts = async () => {
@@ -163,9 +195,16 @@ function PrayerPage() {
         </p>
       </header>
 
-      {loading ? (
-        <div className="rounded-3xl border border-border/40 p-12 flex items-center justify-center">
-          <Loader2 className="w-8 h-8 animate-spin text-gold" />
+      <label className="mb-4 block text-xs text-muted-foreground">
+        طريقة الحساب
+        <select value={method} onChange={(e) => { const m = Number(e.target.value); setMethod(m); localStorage.setItem("prayer_method", String(m)); }}
+          className="mt-1 h-10 w-full rounded-lg border border-border/60 bg-background px-2 text-sm text-foreground">
+          {PRAYER_METHODS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+        </select>
+      </label>
+      {(loading && !timings) || error || !timings ? (
+        <div className="rounded-3xl border border-border/40">
+          <DataState loading={loading} error={error} empty="لا توجد مواقيت متاحة." retry={() => location && void load(location.lat, location.lon, location.label, method)} />
         </div>
       ) : (
         <>
@@ -197,7 +236,7 @@ function PrayerPage() {
             <Button variant="outline" onClick={enableAlerts}>
               <Bell className="w-4 h-4 ml-2" /> تفعيل تنبيه الأذان
             </Button>
-            <Button className="bg-gradient-gold text-primary-foreground shadow-gold" onClick={playAdhan}>
+            <Button className="bg-gradient-gold text-primary-foreground shadow-gold" onClick={toggleAdhan}>
               {playing ? <Pause className="w-4 h-4 ml-2" /> : <Play className="w-4 h-4 ml-2" />}
               {playing ? "إيقاف الأذان" : "استمع للأذان"}
             </Button>

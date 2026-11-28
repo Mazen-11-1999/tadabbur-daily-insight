@@ -3,7 +3,8 @@ import { useState, useMemo } from "react";
 import { AppShell } from "@/components/AppShell";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { searchQuran, type SearchResult } from "@/lib/quran-api";
+import { searchQuran, stripOpeningBasmala, type SearchResult } from "@/lib/quran-api";
+import { DataState } from "@/components/DataState";
 import { Search as SearchIcon, Loader2, ArrowRight } from "lucide-react";
 
 export const Route = createFileRoute("/search")({
@@ -26,10 +27,12 @@ function SearchPage() {
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState(false);
   const [buildingIndex, setBuildingIndex] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const handleSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSearch = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     if (!query.trim()) return;
+    setError(null);
 
     setLoading(true);
     setSearched(false);
@@ -42,8 +45,9 @@ function SearchPage() {
     try {
       const res = await searchQuran(query);
       setResults(res);
-    } catch (error) {
-      console.error(error);
+    } catch {
+      setResults([]);
+      setError("تعذّر تجهيز فهرس البحث. تحقق من الاتصال ثم أعد المحاولة.");
     } finally {
       clearTimeout(indexCheckTimeout);
       setBuildingIndex(false);
@@ -103,7 +107,8 @@ function SearchPage() {
         </div>
       )}
 
-      {searched && !loading && (
+      {error && !loading && <DataState error={error} retry={() => void handleSearch()} />}
+      {searched && !loading && !error && (
         <div className="space-y-4">
           <h2 className="text-sm font-medium text-muted-foreground mb-4">
             {results.length > 0 ? `وجدنا ${results.length} نتيجة لـ "${query}"` : "لا توجد نتائج مطابقة"}
@@ -123,7 +128,7 @@ function SearchPage() {
                   <span>آية {r.ayahNumber}</span>
                 </div>
                 <p className="font-arabic text-xl leading-[2.2] text-foreground group-hover:text-gold transition-colors text-right">
-                  {r.uthmaniText}
+                  {stripOpeningBasmala(r.uthmaniText, r.surahNumber, r.ayahNumber)}
                 </p>
               </Link>
             ))}

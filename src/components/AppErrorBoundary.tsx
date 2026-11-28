@@ -1,6 +1,4 @@
 import { Component, type ReactNode } from "react";
-import { useRouter } from "@tanstack/react-router";
-import { useQueryClient } from "@tanstack/react-query";
 import { DataState } from "./DataState";
 import { Button } from "./ui/button";
 
@@ -16,12 +14,3 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, { faile
   }
 }
 
-export function RouteDataError() {
-  const router = useRouter();
-  const client = useQueryClient();
-  return <DataState error="تعذّر تحميل البيانات. تحقق من الاتصال ثم أعد المحاولة." retry={() => {
-    void client.resetQueries();
-    void router.invalidate();
-  }} />;
-}
-export function RouteDataEmpty() { return <DataState empty="لا توجد بيانات لهذا الرابط." />; }

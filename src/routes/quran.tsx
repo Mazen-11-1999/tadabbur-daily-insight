@@ -1,5 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
+import { useLoad } from "@/lib/use-load";
+import { DataState } from "@/components/DataState";
 import { AppShell } from "@/components/AppShell";
 import { Input } from "@/components/ui/input";
 import { getSurahs, type SurahMeta } from "@/lib/quran-api";
@@ -20,12 +22,8 @@ export const Route = createFileRoute("/quran")({
 });
 
 function QuranIndex() {
-  const [surahs, setSurahs] = useState<SurahMeta[] | null>(null);
+  const { data: surahs, error, loading, retry } = useLoad<SurahMeta[]>(getSurahs, []);
   const [q, setQ] = useState("");
-
-  useEffect(() => {
-    getSurahs().then(setSurahs).catch(() => setSurahs([]));
-  }, []);
 
   const filtered = useMemo(() => {
     if (!surahs) return [];
@@ -52,8 +50,10 @@ function QuranIndex() {
         />
       </div>
 
-      {!surahs ? (
-        <div className="flex justify-center py-12"><Loader2 className="w-6 h-6 animate-spin text-gold" /></div>
+      {loading || error || !surahs ? (
+        <DataState loading={loading} error={error} retry={retry} />
+      ) : filtered.length === 0 ? (
+        <DataState empty="لا توجد سورة مطابقة لبحثك." />
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           {filtered.map((s) => (

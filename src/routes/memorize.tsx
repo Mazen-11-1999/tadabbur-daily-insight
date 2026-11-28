@@ -5,7 +5,8 @@ import { AuthHero3D } from "@/components/AuthHero3D";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth-context";
 import { supabase } from "@/integrations/supabase/client";
-import { getSurahs, getSurahWithAyahs, type SurahMeta } from "@/lib/quran-api";
+import { getSurahs, getSurahWithAyahs, localDateKey, stripOpeningBasmala, type SurahMeta } from "@/lib/quran-api";
+import { DataState } from "@/components/DataState";
 import { Brain, Plus, Loader2, Eye, Trash2, CheckCircle2 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -35,7 +36,7 @@ interface Item {
   due_date: string;
 }
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => localDateKey();
 const toArabic = (n: number) => String(n).replace(/\d/g, (d) => "٠١٢٣٤٥٦٧٨٩"[+d]);
 
 /** SM-2 lite: quality 0 (نسيت) / 3 (صعب) / 5 (سهل) */
@@ -51,7 +52,7 @@ function schedule(item: Item, quality: number) {
   }
   const due = new Date();
   due.setDate(due.getDate() + interval);
-  return { ease, interval_days: interval, repetitions, due_date: due.toISOString().slice(0, 10) };
+  return { ease, interval_days: interval, repetitions, due_date: localDateKey(due) };
 }
 
 function MemorizePage() {
@@ -64,8 +65,11 @@ function MemorizePage() {
   const [to, setTo] = useState(7);
   const [adding, setAdding] = useState(false);
   const [revealed, setRevealed] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [surahError, setSurahError] = useState(false);
+  const loadSurahs = () => { setSurahError(false); void getSurahs().then(setSurahs).catch(() => setSurahError(true)); };
 
-  useEffect(() => { void getSurahs().then(setSurahs).catch(() => {}); }, []);
+  useEffect(loadSurahs, []);
 
   const load = async (uid: string) => {
     const { data, error } = await supabase
@@ -73,8 +77,8 @@ function MemorizePage() {
       .select("*")
       .eq("user_id", uid)
       .order("due_date", { ascending: true });
-    if (error) toast.error("تعذّر تحميل قائمة الحفظ");
-    setItems((data ?? []) as Item[]);
+    setLoadError(error ? "تعذّر تحميل قائمة الحفظ." : null);
+    if (!error) setItems((data ?? []) as Item[]);
     setLoading(false);
   };
 
@@ -170,8 +174,10 @@ function MemorizePage() {
       {/* Review */}
       <section className="rounded-2xl border border-gold/20 bg-gradient-to-br from-gold/5 to-transparent p-6 mb-6">
         <h2 className="font-bold mb-4">مراجعة اليوم</h2>
-        {loading ? (
-          <Loader2 className="w-6 h-6 animate-spin text-gold mx-auto" />
+        {loading || loadError ? (
+          <DataState loading={loading} error={loadError} retry={() => { setLoading(true); void load(user.id); }} />
+        ) : items.length === 0 ? (
+          <DataState empty="لم تضف آيات للحفظ بعد. اختر سورة ونطاق آيات من الأسفل." />
         ) : !current ? (
           <div className="text-center py-6 text-sm text-muted-foreground flex flex-col items-center gap-2">
             <CheckCircle2 className="w-8 h-8 text-gold" />
@@ -183,7 +189,7 @@ function MemorizePage() {
               سورة {current.surah_name} — آية {toArabic(current.ayah_number)}
             </div>
             {revealed === current.id ? (
-              <p className="font-arabic text-2xl leading-loose text-foreground mb-5">{current.arabic}</p>
+              <p className="font-arabic text-2xl leading-loose text-foreground mb-5">{stripOpeningBasmala(current.arabic, current.surah_number, current.ayah_number)}</p>
             ) : (
               <button
                 onClick={() => setRevealed(current.id)}
@@ -206,6 +212,7 @@ function MemorizePage() {
       {/* Add */}
       <section className="rounded-2xl border border-border/40 bg-card p-5 mb-6">
         <h2 className="font-bold mb-4 flex items-center gap-2"><Plus className="w-5 h-5 text-gold" /> أضف آيات للحفظ</h2>
+        {surahError && <DataState error="تعذّر تحميل قائمة السور." retry={loadSurahs} />}
         <div className="grid grid-cols-3 gap-3">
           <label className="text-xs text-muted-foreground col-span-3 sm:col-span-1">
             السورة
@@ -232,7 +239,7 @@ function MemorizePage() {
               className="mt-1 w-full h-10 rounded-lg bg-background border border-border/60 px-2 text-sm text-foreground" />
           </label>
         </div>
-        <Button onClick={addRange} disabled={adding} className="mt-4 w-full bg-gradient-gold text-primary-foreground shadow-gold">
+        <Button onClick={addRange} disabled={adding || !surahs.length} className="mt-4 w-full bg-gradient-gold text-primary-foreground shadow-gold">
           {adding ? <Loader2 className="w-4 h-4 animate-spin" /> : "إضافة إلى خطة الحفظ"}
         </Button>
       </section>

@@ -3,7 +3,8 @@ import { useEffect, useState } from "react";
 import { AppShell } from "@/components/AppShell";
 import { AyahCard } from "@/components/AyahCard";
 import { Button } from "@/components/ui/button";
-import { getAyah, getDailyAyahRef, type CombinedAyah, TAFSIR_OPTIONS } from "@/lib/quran-api";
+import { getAyah, getDailyAyahRef, type CombinedAyah, TAFSIR_OPTIONS, localDateKey } from "@/lib/quran-api";
+import { DataState } from "@/components/DataState";
 import { useAuth } from "@/lib/auth-context";
 import { supabase } from "@/integrations/supabase/client";
 import { lovable } from "@/integrations/lovable";
@@ -33,6 +34,8 @@ function HomePage() {
   const [ayah, setAyah] = useState<CombinedAyah | null>(null);
   const [applications, setApplications] = useState<string[]>([]);
   const [loadingAyah, setLoadingAyah] = useState(true);
+  const [ayahError, setAyahError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [loadingApps, setLoadingApps] = useState(false);
   const [tafsirEdition, setTafsirEdition] = useState("ar.muyassar");
   const [reciterEdition, setReciterEdition] = useState("ar.alafasy");
@@ -64,12 +67,13 @@ function HomePage() {
   useEffect(() => {
     let cancel = false;
     setLoadingAyah(true);
+    setAyahError(null);
     getAyah(dailyRef.surah, dailyRef.ayah, tafsirEdition, reciterEdition)
       .then((a) => { if (!cancel) setAyah(a); })
-      .catch(() => toast.error("تعذر جلب الآية"))
+      .catch(() => { if (!cancel) { setAyah(null); setAyahError("تعذّر تحميل آية اليوم. تحقق من الاتصال ثم أعد المحاولة."); } })
       .finally(() => { if (!cancel) setLoadingAyah(false); });
     return () => { cancel = true; };
-  }, [dailyRef.surah, dailyRef.ayah, tafsirEdition, reciterEdition]);
+  }, [dailyRef.surah, dailyRef.ayah, tafsirEdition, reciterEdition, attempt]);
 
   // Generate reflections + check fav + update streak
   useEffect(() => {
@@ -143,8 +147,8 @@ function HomePage() {
 
       {/* Ayah */}
       {loadingAyah || !ayah ? (
-        <div className="rounded-3xl border border-border/40 p-12 flex items-center justify-center">
-          <Loader2 className="w-8 h-8 animate-spin text-gold" />
+        <div className="rounded-3xl border border-border/40">
+          <DataState loading={loadingAyah} error={ayahError} empty="لا توجد آية متاحة حالياً." retry={() => setAttempt((n) => n + 1)} />
         </div>
       ) : (
         <div className="animate-float-up">
@@ -221,7 +225,7 @@ function toArabic(n: number) {
 }
 
 async function updateStreak(userId: string): Promise<{ current: number; longest: number }> {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localDateKey();
   const { data } = await supabase.from("streaks").select("*").eq("user_id", userId).maybeSingle();
 
   if (!data) {
@@ -236,7 +240,7 @@ async function updateStreak(userId: string): Promise<{ current: number; longest:
   }
 
   const yesterday = new Date(); yesterday.setDate(yesterday.getDate() - 1);
-  const yStr = yesterday.toISOString().slice(0, 10);
+  const yStr = localDateKey(yesterday);
   const newCurrent = data.last_activity_date === yStr ? data.current_streak + 1 : 1;
   const newLongest = Math.max(newCurrent, data.longest_streak);
 

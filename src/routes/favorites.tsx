@@ -3,7 +3,8 @@ import { useEffect, useState } from "react";
 import { AppShell } from "@/components/AppShell";
 import { useAuth } from "@/lib/auth-context";
 import { supabase } from "@/integrations/supabase/client";
-import { getAyah, type CombinedAyah } from "@/lib/quran-api";
+import { getArabicAyah, stripOpeningBasmala, type AyahData } from "@/lib/quran-api";
+import { DataState } from "@/components/DataState";
 import { Button } from "@/components/ui/button";
 import { Heart, Loader2, Trash2 } from "lucide-react";
 import { AuthHero3D } from "@/components/AuthHero3D";
@@ -25,23 +26,36 @@ export const Route = createFileRoute("/favorites")({
 
 function FavoritesPage() {
   const { user, loading: authLoading } = useAuth();
-  const [items, setItems] = useState<{ id: string; ayah: CombinedAyah }[] | null>(null);
+  const [items, setItems] = useState<{ id: string; ayah: AyahData }[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [failed, setFailed] = useState(0);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (!user) { setItems([]); return; }
+    let alive = true;
+    setItems(null); setError(null); setFailed(0);
     (async () => {
-      const { data: rows } = await supabase.from("favorites")
+      const { data: rows, error: dbError } = await supabase.from("favorites")
         .select("id, surah_number, ayah_number")
         .eq("user_id", user.id)
         .order("created_at", { ascending: false });
-      if (!rows) { setItems([]); return; }
-      const results = await Promise.all(rows.map(async (r) => ({
-        id: r.id,
-        ayah: await getAyah(r.surah_number, r.ayah_number).catch(() => null),
-      })));
-      setItems(results.filter((r): r is { id: string; ayah: CombinedAyah } => !!r.ayah));
+      if (!alive) return;
+      if (dbError) { setError("تعذّر تحميل المفضلة. أعد المحاولة."); return; }
+      const loaded: { id: string; ayah: AyahData }[] = [];
+      let misses = 0;
+      // Small batches: each verse loads independently and partial results appear progressively.
+      for (let i = 0; i < (rows ?? []).length; i += 6) {
+        const batch = await Promise.allSettled((rows ?? []).slice(i, i + 6).map(async (r) => ({ id: r.id, ayah: await getArabicAyah(r.surah_number, r.ayah_number) })));
+        if (!alive) return;
+        batch.forEach((r) => r.status === "fulfilled" ? loaded.push(r.value) : misses++);
+        setItems([...loaded]); setFailed(misses);
+      }
+      if (!rows?.length) setItems([]);
+      else if (!loaded.length) setError("تعذّر تحميل نصوص الآيات المفضلة. أعد المحاولة.");
     })();
-  }, [user]);
+    return () => { alive = false; };
+  }, [user, attempt]);
 
   const remove = async (id: string) => {
     await supabase.from("favorites").delete().eq("id", id);
@@ -69,8 +83,11 @@ function FavoritesPage() {
         <p className="text-sm text-muted-foreground">آياتك المحفوظة للتدبر.</p>
       </header>
 
-      {items === null ? (
-        <div className="flex justify-center py-12"><Loader2 className="w-6 h-6 animate-spin text-gold" /></div>
+      {failed > 0 && !error && <p className="mb-4 text-sm text-muted-foreground">تعذّر تحميل {failed} آية. <button className="text-gold underline" onClick={() => setAttempt((n) => n + 1)}>إعادة المحاولة</button></p>}
+      {error ? (
+        <DataState error={error} retry={() => setAttempt((n) => n + 1)} />
+      ) : items === null ? (
+        <DataState loading />
       ) : items.length === 0 ? (
         <div className="text-center py-16 text-muted-foreground">
           لم تحفظ آيات بعد. <Link to="/quran" className="text-gold hover:underline">تصفح المصحف</Link>
@@ -91,7 +108,7 @@ function FavoritesPage() {
                   <Trash2 className="w-4 h-4" />
                 </Button>
               </div>
-              <p className="ayah-text text-lg leading-[2.4] text-foreground">{it.ayah.arabic}</p>
+              <p className="ayah-text text-lg leading-[2.4] text-foreground">{stripOpeningBasmala(it.ayah.text, it.ayah.surah.number, it.ayah.numberInSurah)}</p>
             </div>
           ))}
         </div>
